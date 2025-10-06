@@ -1,4 +1,4 @@
-import React, { useState, useCallback, forwardRef, SyntheticEvent } from 'react';
+import React, { useState, useCallback, forwardRef, SyntheticEvent, useMemo } from 'react';
 import Image, { ImageProps } from 'next/image';
 import { pollForProcessingImage } from '@cloudinary-util/util';
 import { transformationPlugins } from '@cloudinary-util/url-loader';
@@ -26,6 +26,8 @@ const CldImage = forwardRef<HTMLImageElement, CldImageProps>(function CldImage(p
     'config',
     'deliveryType',
     'strictTransformations',
+    'placeholder',
+    'blurDataURL',
   ];
 
   // Loop through all of the props available on the transformation plugins and verify
@@ -72,6 +74,95 @@ const CldImage = forwardRef<HTMLImageElement, CldImageProps>(function CldImage(p
       cldOptions[key as keyof CldOptions] = prop;
     }
   });
+
+  // Check if the image uses transformations that may require processing (return 423)
+  // These transformations include: removeBackground, generative effects, AI transformations
+  const hasProcessingTransformation = useMemo(() => {
+    // Use type assertion to access properties that may not be fully typed
+    const options = cldOptions as any;
+    
+    return !!(
+      options.removeBackground ||
+      options.generativeRemove ||
+      options.generativeReplace ||
+      options.generativeRestore ||
+      options.generativeRecolor ||
+      options.generativeFill ||
+      options.generativeBackgroundReplace ||
+      options.extract ||
+      options.restore ||
+      options.recolor ||
+      options.replaceBackground ||
+      options.fillBackground ||
+      // Also check if effect includes any generative or AI effects
+      (typeof options.effects === 'object' && options.effects && Array.isArray(options.effects) && 
+        options.effects.some((effect: any) => 
+          typeof effect === 'string' && (
+            effect.includes('gen_') ||
+            effect.includes('generative') ||
+            effect.includes('e_background_removal') ||
+            effect.includes('e_bgremoval')
+          )
+        ))
+    );
+  }, [cldOptions]);
+
+  // Generate a blurred placeholder using the original image without processing transformations
+  // This placeholder will be shown while the processed image is being generated
+  const blurDataURL = useMemo(() => {
+    if (!hasProcessingTransformation || props.placeholder === 'empty' || props.blurDataURL) {
+      return props.blurDataURL;
+    }
+
+    // Create options without processing transformations for the placeholder
+    const placeholderOptions = { ...cldOptions } as any;
+    
+    // Remove processing transformations that cause 423 responses
+    delete placeholderOptions.removeBackground;
+    delete placeholderOptions.generativeRemove;
+    delete placeholderOptions.generativeReplace;
+    delete placeholderOptions.generativeRestore;
+    delete placeholderOptions.generativeRecolor;
+    delete placeholderOptions.generativeFill;
+    delete placeholderOptions.generativeBackgroundReplace;
+    delete placeholderOptions.extract;
+    delete placeholderOptions.restore;
+    delete placeholderOptions.recolor;
+    delete placeholderOptions.replaceBackground;
+    delete placeholderOptions.fillBackground;
+    
+    // Filter out generative effects from effects array
+    if (placeholderOptions.effects && Array.isArray(placeholderOptions.effects)) {
+      placeholderOptions.effects = placeholderOptions.effects.filter((effect: any) =>
+        !(typeof effect === 'string' && (
+          effect.includes('gen_') ||
+          effect.includes('generative') ||
+          effect.includes('e_background_removal') ||
+          effect.includes('e_bgremoval')
+        ))
+      );
+    }
+
+    // Generate a small, blurred version for the placeholder
+    return getCldImageUrl({
+      ...placeholderOptions,
+      src: imageProps.src as string,
+      width: 40, // Small size for performance
+      quality: 1, // Low quality for small file size
+      blur: '1000', // Heavy blur effect
+    }, props.config);
+  }, [hasProcessingTransformation, props.placeholder, props.blurDataURL, cldOptions, imageProps.src, props.config]);
+
+  // Add placeholder props if we're using a processing transformation
+  if (hasProcessingTransformation && !props.placeholder && !props.blurDataURL) {
+    imageProps.placeholder = 'blur';
+    imageProps.blurDataURL = blurDataURL;
+  } else if (props.placeholder) {
+    imageProps.placeholder = props.placeholder;
+    if (props.blurDataURL) {
+      imageProps.blurDataURL = props.blurDataURL;
+    }
+  }
 
   // The unoptimized flag is intended to remove all optimizations including quality, format, and sizing
   // via responsive sizing. When passing this in, it also prevents the `loader` from running, thus
